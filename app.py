@@ -12,6 +12,7 @@ from financials import render_financials_page
 from inventory import render_inventory_page
 from orders import render_orders_page
 from menu_viewer import render_menu_viewer_page
+from promotions import render_promotions_page
 from crm import render_crm_page
 from attendance import render_attendance_page
 from reservations import render_reservations_page
@@ -67,6 +68,7 @@ def main():
             [
                 "🍸 吧檯點餐 POS (配方扣庫存)",
                 "📖 官方實體菜單相冊 (MENU 6頁全收錄)",
+                "📣 行銷活動與優惠券專區 (Promotions)",
                 "👥 VIP 常客偏好與寄酒 CRM (Taste Radar)",
                 "⏰ 調酒師排班與夜場打卡 (Staff Payroll)",
                 "🪑 席位預約與包廂低消 (Reservations)",
@@ -93,6 +95,8 @@ def main():
         render_orders_page()
     elif module_choice == "📖 官方實體菜單相冊 (MENU 6頁全收錄)":
         render_menu_viewer_page()
+    elif module_choice == "📣 行銷活動與優惠券專區 (Promotions)":
+        render_promotions_page()
     elif module_choice == "👥 VIP 常客偏好與寄酒 CRM (Taste Radar)":
         render_crm_page()
     elif module_choice == "⏰ 調酒師排班與夜場打卡 (Staff Payroll)":
