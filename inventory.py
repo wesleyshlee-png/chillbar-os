@@ -110,6 +110,117 @@ def update_item_note(item_id: int, note: str):
     conn.close()
 
 
+# ===== 📌 庫存共用備註板（老闆與所有員工都看得到、可以打字） =====
+def init_notes_board_table():
+    conn = get_connection()
+    conn.execute("""
+        CREATE TABLE IF NOT EXISTS inventory_notes (
+            id INTEGER PRIMARY KEY AUTOINCREMENT,
+            content TEXT NOT NULL,
+            author TEXT NOT NULL DEFAULT '',
+            pinned INTEGER NOT NULL DEFAULT 0,
+            created_at TEXT NOT NULL,
+            updated_at TEXT NOT NULL
+        )
+    """)
+    conn.commit()
+    conn.close()
+
+
+def get_notes_board():
+    init_notes_board_table()
+    conn = get_connection()
+    rows = conn.execute("""
+        SELECT id, content, author, pinned, created_at, updated_at
+        FROM inventory_notes ORDER BY pinned DESC, updated_at DESC
+    """).fetchall()
+    conn.close()
+    return rows
+
+
+def add_board_note(content: str, author: str = "", pinned: bool = False):
+    init_notes_board_table()
+    now_str = datetime.now().strftime("%Y-%m-%d %H:%M:%S")
+    conn = get_connection()
+    conn.execute("INSERT INTO inventory_notes (content, author, pinned, created_at, updated_at) VALUES (?, ?, ?, ?, ?)",
+                 (content.strip(), author.strip(), 1 if pinned else 0, now_str, now_str))
+    conn.commit()
+    conn.close()
+
+
+def update_board_note(note_id: int, content: str, author: str = "", pinned: bool = False):
+    now_str = datetime.now().strftime("%Y-%m-%d %H:%M:%S")
+    conn = get_connection()
+    conn.execute("UPDATE inventory_notes SET content = ?, author = ?, pinned = ?, updated_at = ? WHERE id = ?",
+                 (content.strip(), author.strip(), 1 if pinned else 0, now_str, note_id))
+    conn.commit()
+    conn.close()
+
+
+def delete_board_note(note_id: int):
+    conn = get_connection()
+    conn.execute("DELETE FROM inventory_notes WHERE id = ?", (note_id,))
+    conn.commit()
+    conn.close()
+
+
+def render_notes_board():
+    """庫存共用備註板：新增 / 編輯 / 釘選 / 刪除"""
+    notes = get_notes_board()
+    pinned_count = sum(1 for n in notes if n[3])
+    with st.expander(f"📌 庫存共用備註板（{len(notes)} 則，{pinned_count} 則釘選）— 老闆與員工都看得到", expanded=True):
+        # 釘選的先用醒目方式顯示
+        for n in notes:
+            if n[3]:
+                st.warning(f"📌 **{n[1]}**　　— {n[2] or '匿名'}・{n[5][:16]}")
+
+        with st.form("board_add_form", clear_on_submit=True):
+            c1, c2 = st.columns([3, 1])
+            with c1:
+                new_text = st.text_area("寫一則新備註", placeholder="例：檸檬剩 5 顆，週二大中和會到貨｜雞塊剩 1 包，今晚先別推加購｜薄荷換新的一盆在冰箱上層",
+                                        height=80, label_visibility="collapsed")
+            with c2:
+                new_author = st.text_input("署名", placeholder="你的名字", key="board_author")
+                new_pin = st.checkbox("📌 釘選置頂", key="board_pin")
+            if st.form_submit_button("➕ 發布備註", use_container_width=True):
+                if new_text.strip():
+                    add_board_note(new_text, new_author, new_pin)
+                    st.success("已發布！")
+                    st.rerun()
+                else:
+                    st.error("內容不能空白")
+
+        if not notes:
+            st.caption("目前沒有備註，寫下第一則吧！")
+        for n in notes:
+            nid, content, author, pinned, created, updated = n
+            head = f"{'📌 ' if pinned else ''}{content[:40]}{'…' if len(content) > 40 else ''}　｜　{author or '匿名'}・{updated[:16]}"
+            with st.expander(head, expanded=False):
+                with st.form(f"board_edit_{nid}"):
+                    e_text = st.text_area("內容", value=content, height=90, key=f"bt_{nid}")
+                    ec1, ec2, ec3, ec4 = st.columns([2, 1, 1, 1])
+                    with ec1:
+                        e_author = st.text_input("署名", value=author, key=f"ba_{nid}")
+                    with ec2:
+                        e_pin = st.checkbox("📌 釘選", value=bool(pinned), key=f"bp_{nid}")
+                    with ec3:
+                        save = st.form_submit_button("💾 儲存", use_container_width=True)
+                    with ec4:
+                        delete = st.form_submit_button("🗑️ 刪除", use_container_width=True)
+                    st.caption(f"建立：{created}　最後修改：{updated}")
+                    if save:
+                        if e_text.strip():
+                            update_board_note(nid, e_text, e_author, e_pin)
+                            st.success("已更新")
+                            st.rerun()
+                        else:
+                            st.error("內容不能空白")
+                    if delete:
+                        delete_board_note(nid)
+                        st.warning("已刪除")
+                        st.rerun()
+
+
 def delete_inventory_item(item_id: int):
     """刪除指定品項"""
     conn = get_connection()
@@ -232,6 +343,9 @@ def render_inventory_page():
             st.dataframe(alert_display_df, use_container_width=True, hide_index=True)
     else:
         st.success("✨ 目前吧檯與廚房所有品項庫存充足，無斷貨風險！")
+
+    render_notes_board()
+    st.divider()
 
     tab_overview, tab_adjust, tab_manage = st.tabs([
         "📊 庫存總覽與視覺化", 
