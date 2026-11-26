@@ -34,6 +34,10 @@ def init_inventory_table():
             updated_at TEXT NOT NULL
         )
     """)
+    # 備註欄位（舊資料庫自動補欄位）
+    cols = [r[1] for r in cursor.execute("PRAGMA table_info(inventory)").fetchall()]
+    if "note" not in cols:
+        cursor.execute("ALTER TABLE inventory ADD COLUMN note TEXT NOT NULL DEFAULT ''")
     conn.commit()
     conn.close()
 
@@ -44,7 +48,8 @@ def get_inventory_df() -> pd.DataFrame:
     conn = get_connection()
     query = """
         SELECT id, name, category, current_stock, unit, 
-               safety_stock, cost_price, selling_price, updated_at
+               safety_stock, cost_price, selling_price, updated_at,
+               COALESCE(note, '') AS note
         FROM inventory
         ORDER BY category ASC, name ASC
     """
@@ -54,8 +59,10 @@ def get_inventory_df() -> pd.DataFrame:
 
 
 def add_or_update_item(name: str, category: str, stock: float, unit: str, 
-                       safety_stock: float, cost: float, price: float, item_id: int = None):
-    """新增或更新庫存品項"""
+                       safety_stock: float, cost: float, price: float, item_id: int = None,
+                       note: str = ""):
+    """新增或更新庫存品項（含備註）"""
+    note = (note or "").strip()
     conn = get_connection()
     cursor = conn.cursor()
     now_str = datetime.now().strftime("%Y-%m-%d %H:%M:%S")
@@ -64,14 +71,14 @@ def add_or_update_item(name: str, category: str, stock: float, unit: str,
         cursor.execute("""
             UPDATE inventory
             SET name = ?, category = ?, current_stock = ?, unit = ?, 
-                safety_stock = ?, cost_price = ?, selling_price = ?, updated_at = ?
+                safety_stock = ?, cost_price = ?, selling_price = ?, updated_at = ?, note = ?
             WHERE id = ?
-        """, (name, category, stock, unit, safety_stock, cost, price, now_str, item_id))
+        """, (name, category, stock, unit, safety_stock, cost, price, now_str, note, item_id))
     else:
         cursor.execute("""
-            INSERT INTO inventory (name, category, current_stock, unit, safety_stock, cost_price, selling_price, updated_at)
-            VALUES (?, ?, ?, ?, ?, ?, ?, ?)
-        """, (name, category, stock, unit, safety_stock, cost, price, now_str))
+            INSERT INTO inventory (name, category, current_stock, unit, safety_stock, cost_price, selling_price, updated_at, note)
+            VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
+        """, (name, category, stock, unit, safety_stock, cost, price, now_str, note))
 
     conn.commit()
     conn.close()
@@ -90,6 +97,15 @@ def adjust_stock_quantity(item_id: int, delta_quantity: float, reason: str = "")
         WHERE id = ?
     """, (delta_quantity, now_str, item_id))
 
+    conn.commit()
+    conn.close()
+
+
+def update_item_note(item_id: int, note: str):
+    """只更新備註（不改庫存與更新時間）"""
+    conn = get_connection()
+    cursor = conn.cursor()
+    cursor.execute("UPDATE inventory SET note = ? WHERE id = ?", ((note or "").strip(), item_id))
     conn.commit()
     conn.close()
 
@@ -211,8 +227,8 @@ def render_inventory_page():
     if low_stock_count > 0:
         st.error(f"🚨 **即時預警**：目前有 **{low_stock_count}** 項酒水/食材庫存已低於安全水位，請儘速採購補貨！")
         with st.expander("🔻 點擊查看需立即補貨之品項清單", expanded=True):
-            alert_display_df = low_stock_df[["name", "category", "current_stock", "safety_stock", "unit", "cost_price"]].copy()
-            alert_display_df.columns = ["品項名稱", "分類", "現有庫存", "安全警戒線", "單位", "進貨成本 (NT$)"]
+            alert_display_df = low_stock_df[["name", "category", "current_stock", "safety_stock", "unit", "cost_price", "note"]].copy()
+            alert_display_df.columns = ["品項名稱", "分類", "現有庫存", "安全警戒線", "單位", "進貨成本 (NT$)", "備註"]
             st.dataframe(alert_display_df, use_container_width=True, hide_index=True)
     else:
         st.success("✨ 目前吧檯與廚房所有品項庫存充足，無斷貨風險！")
@@ -254,11 +270,11 @@ def render_inventory_page():
             
             display_table = display_table[[
                 "id", "name", "category", "current_stock", "safety_stock", 
-                "unit", "cost_price", "selling_price", "庫存總值 (成本)", "updated_at"
+                "unit", "cost_price", "selling_price", "庫存總值 (成本)", "note", "updated_at"
             ]]
             display_table.columns = [
                 "ID", "品項名稱", "品類", "當前庫存", "安全庫存", 
-                "單位", "進價 (NT$)", "售價 (NT$)", "在庫成本總值", "最後更新時間"
+                "單位", "進價 (NT$)", "售價 (NT$)", "在庫成本總值", "備註", "最後更新時間"
             ]
             st.dataframe(
                 display_table.style.format({
@@ -269,6 +285,36 @@ def render_inventory_page():
                 use_container_width=True,
                 hide_index=True
             )
+
+            # 📝 備註快速編輯（直接在表格裡改，按儲存）
+            with st.expander("📝 快速編輯備註（直接在表格裡輸入，例如：供應商、叫貨日、效期、放置位置）", expanded=False):
+                note_df = filtered_df[["id", "name", "category", "current_stock", "unit", "note"]].copy()
+                note_df.columns = ["ID", "品項名稱", "品類", "庫存", "單位", "備註"]
+                edited_notes = st.data_editor(
+                    note_df,
+                    use_container_width=True,
+                    hide_index=True,
+                    num_rows="fixed",
+                    disabled=["ID", "品項名稱", "品類", "庫存", "單位"],
+                    column_config={
+                        "備註": st.column_config.TextColumn("備註 ✏️", width="large", max_chars=200,
+                                                            help="點兩下儲存格即可編輯"),
+                    },
+                    key=f"note_editor_{selected_cat}_{search_query}_{only_low_stock}",
+                )
+                if st.button("💾 儲存備註變更", key="save_notes_btn", use_container_width=True):
+                    before = dict(zip(note_df["ID"], note_df["備註"].fillna("")))
+                    changed = 0
+                    for _, r in edited_notes.iterrows():
+                        new_note = (r["備註"] or "") if isinstance(r["備註"], str) else ""
+                        if new_note.strip() != str(before.get(r["ID"], "")).strip():
+                            update_item_note(int(r["ID"]), new_note)
+                            changed += 1
+                    if changed:
+                        st.success(f"已更新 {changed} 筆備註！")
+                        st.rerun()
+                    else:
+                        st.info("沒有變更。")
 
             csv_data = filtered_df.to_csv(index=False).encode("utf-8-sig")
             st.download_button(
@@ -319,6 +365,7 @@ def render_inventory_page():
                 new_safety = st.number_input("安全庫存警戒線 *", min_value=0.0, step=1.0, value=3.0, help="當庫存小於等於此數值時觸發預警")
                 new_cost = st.number_input("每單位進貨成本 (NT$)", min_value=0.0, step=10.0, value=850.0)
                 new_price = st.number_input("單品售價 / 單杯定價 (NT$)", min_value=0.0, step=10.0, value=350.0)
+            new_note = st.text_area("備註（選填）", placeholder="例：大中和叫貨、每週二到貨、放冰箱下層、效期 2 週", height=70)
 
             btn_add = st.form_submit_button("✨ 建立新品項", use_container_width=True)
             if btn_add:
@@ -333,7 +380,8 @@ def render_inventory_page():
                             unit=new_unit,
                             safety_stock=new_safety,
                             cost=new_cost,
-                            price=new_price
+                            price=new_price,
+                            note=new_note
                         )
                         st.success(f"成功新增品項：{new_name}！")
                         st.rerun()
@@ -362,6 +410,8 @@ def render_inventory_page():
                     e_safety = st.number_input("安全庫存警戒線", min_value=0.0, value=float(target_row["safety_stock"]))
                     e_cost = st.number_input("進貨成本 (NT$)", min_value=0.0, value=float(target_row["cost_price"]))
                     e_price = st.number_input("單品售價 (NT$)", min_value=0.0, value=float(target_row["selling_price"]))
+                e_note = st.text_area("📝 備註", value=str(target_row.get("note", "") or ""), height=90,
+                                      placeholder="供應商、叫貨週期、效期、放置位置、替代品…")
 
                 col_btn1, col_btn2 = st.columns([1, 1])
                 with col_btn1:
@@ -370,7 +420,7 @@ def render_inventory_page():
                     btn_delete = st.form_submit_button("🗑️ 刪除此品項", use_container_width=True)
 
                 if btn_save_edit:
-                    add_or_update_item(e_name, e_cat, e_stock, e_unit, e_safety, e_cost, e_price, item_id=edit_item_id)
+                    add_or_update_item(e_name, e_cat, e_stock, e_unit, e_safety, e_cost, e_price, item_id=edit_item_id, note=e_note)
                     st.success("品項資料已更新！")
                     st.rerun()
 
